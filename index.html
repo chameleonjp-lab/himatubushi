@@ -23,6 +23,8 @@
   <meta name="twitter:image:alt" content="「暇をつぶそう」のタイトルと、黒い盤面に並ぶ色とりどりのブロック、白い球と水色のバー。" />
   <style>
     *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    #himaImageActions[hidden],#himaImageSave[hidden]{display:none}
+    #himaImageActions summary{min-height:44px;cursor:pointer;padding:10px 0;color:#a5f3fc}
     :root{--app-height:100dvh}
     html,body{width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:#000;color:#fff;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     button{font:inherit}
@@ -193,6 +195,14 @@
           <button id="finishButton" class="secondary-button" type="button" data-i18n="home">終了</button>
         </div>
 
+        <details id="himaImageActions" class="score-extra-card" hidden>
+          <summary></summary>
+          <p id="himaImageHint" role="status"></p>
+          <div class="score-actions">
+            <a id="himaImageSave" class="secondary-button ranking-detail-link" download="himatubushi-result.png" hidden></a>
+            <a id="himaImageIntent" class="secondary-button ranking-detail-link" target="_blank" rel="noopener noreferrer"></a>
+          </div>
+        </details>
         <div class="ranking-detail-result"><a id="scoreRankingLink" class="secondary-button ranking-detail-link" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi" target="_blank" rel="noopener noreferrer" data-i18n="ranking">ランキング</a></div>
 
         <section id="scoreSyncCard" class="score-extra-card hidden" aria-label="ランキング送信結果" data-i18n-aria="syncLabel">
@@ -1784,7 +1794,7 @@ function validateNormalScoreAck8(data, expected) {
       updateBestScoreView();
       updateHud();
       updateSoundControls();
-      if(view==="score"){paintScore();paintOnlineStatus();}
+      if(view==="score"){paintScore();paintOnlineStatus();prepareResultImage();}
     }
     function wireLanguageControls(){
       for(const id of ["homeLanguage","resultLanguage"]){
@@ -1932,6 +1942,7 @@ function validateNormalScoreAck8(data, expected) {
         }
 
         onlineDisplay.sync=participation.participates?"submitted":"anonymous";
+        if(view==="score"&&onlineDisplay.sync==="submitted")prepareResultImage();
         activeRankingType="best";
         await loadRankingsOnly(client,generation);
       }catch(error){
@@ -2025,7 +2036,7 @@ function validateNormalScoreAck8(data, expected) {
         rankingList.appendChild(li);
       });
     }
-    function showScreen(name){view=name;setViewportSize();for(const [key,el] of Object.entries(screens))el.classList.toggle("hidden",key!==name);if(name==="home")updateBestScoreView();if(name==="game"){resizeCanvas();draw()}}
+    function showScreen(name){if(name!=="score")clearResultImage();view=name;setViewportSize();for(const [key,el] of Object.entries(screens))el.classList.toggle("hidden",key!==name);if(name==="home")updateBestScoreView();if(name==="game"){resizeCanvas();draw()}if(name==="score")prepareResultImage()}
     function clearGameCache(){sessionStorage.removeItem("hima-tsu-bushi-current-game");localStorage.removeItem("hima-tsu-bushi-current-game")}
     function clearCountdown(){if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null}countdownOverlay.classList.add("hidden")}
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
@@ -2305,7 +2316,136 @@ function validateNormalScoreAck8(data, expected) {
     bestRankingTab.addEventListener("click",()=>{activeRankingType="best";renderRanking()});
     firstRankingTab.addEventListener("click",()=>{activeRankingType="first";renderRanking()});
     wireShareButton(shareGameButton,"home");
-    wireShareButton(shareScoreButton,"score");
+    const imageActions=$("himaImageActions"), imageSave=$("himaImageSave"),
+      imageIntent=$("himaImageIntent"), imageHint=$("himaImageHint");
+    let imageGeneration=0, preparedImage=null, imageBusy=false, imageStatus="idle";
+    const imageLabels={
+      ja:['結果画像を保存','Xの投稿画面を開く','画像を保存して投稿画面で添付してください。','結果画像を準備中です。','画像を作れませんでした。本文とURLは共有できます。','画像の保存と投稿'],
+      en:['Save result image','Open X composer','Save the image, then attach it to your post.','Preparing the result image.','Could not create the image. Text and link can still be shared.','Save image and post'],
+      de:['Ergebnisbild speichern','X-Beitrag öffnen','Bild speichern und dort anhängen.','Ergebnisbild wird erstellt.','Bild nicht verfügbar. Text und Link bleiben teilbar.','Bild speichern und posten'],
+      es:['Guardar imagen','Abrir publicación en X','Guarda la imagen y adjúntala al publicar.','Preparando la imagen.','No se pudo crear la imagen. Puedes compartir el texto y el enlace.','Guardar y publicar'],
+      fr:['Enregistrer l’image','Ouvrir la publication sur X','Enregistrez l’image puis joignez-la à la publication.','Préparation de l’image.','Image indisponible. Le texte et le lien restent partageables.','Enregistrer et publier'],
+      id:['Simpan gambar','Buka kiriman X','Simpan gambar lalu lampirkan ke kiriman.','Menyiapkan gambar.','Gambar gagal dibuat. Teks dan tautan tetap bisa dibagikan.','Simpan dan kirim'],
+      it:['Salva immagine','Apri la pubblicazione su X','Salva l’immagine e allegala al post.','Preparazione dell’immagine.','Immagine non disponibile. Puoi condividere testo e link.','Salva e pubblica'],
+      ko:['결과 이미지 저장','X 게시 화면 열기','이미지를 저장한 뒤 게시물에 첨부하세요.','결과 이미지 준비 중입니다.','이미지를 만들지 못했습니다. 텍스트와 링크는 공유할 수 있습니다.','이미지 저장 및 게시'],
+      'pt-BR':['Salvar imagem','Abrir publicação no X','Salve a imagem e anexe-a à publicação.','Preparando a imagem.','Não foi possível criar a imagem. Ainda é possível compartilhar texto e link.','Salvar e publicar'],
+      ru:['Сохранить изображение','Открыть редактор X','Сохраните изображение и прикрепите к записи.','Изображение готовится.','Изображение недоступно. Текст и ссылка доступны для публикации.','Сохранить и опубликовать'],
+      th:['บันทึกภาพผลลัพธ์','เปิดหน้าโพสต์ X','บันทึกภาพแล้วแนบในโพสต์','กำลังเตรียมภาพ','ไม่สามารถสร้างภาพได้ แต่ยังแชร์ข้อความและลิงก์ได้','บันทึกและโพสต์'],
+      tr:['Sonuç görselini kaydet','X gönderi ekranını aç','Görseli kaydedip gönderiye ekle.','Sonuç görseli hazırlanıyor.','Görsel hazırlanamadı. Metin ve bağlantı paylaşılabilir.','Kaydet ve gönder'],
+      vi:['Lưu ảnh kết quả','Mở trình soạn X','Lưu ảnh rồi đính kèm vào bài đăng.','Đang chuẩn bị ảnh.','Không tạo được ảnh. Vẫn có thể chia sẻ văn bản và liên kết.','Lưu và đăng'],
+      'zh-Hans':['保存结果图片','打开 X 发帖页面','请保存图片，然后在帖子中添加附件。','正在准备结果图片。','无法生成图片，仍可分享文字和链接。','保存图片并发帖'],
+      'zh-Hant':['儲存結果圖片','開啟 X 發文頁面','請儲存圖片，再將它附加到貼文。','正在準備結果圖片。','無法產生圖片，仍可分享文字和連結。','儲存圖片並發文']
+    };
+    const imageWords=()=>imageLabels[currentLocale]??imageLabels.en;
+    function clearResultImage(){
+      ++imageGeneration;
+      if(preparedImage)URL.revokeObjectURL(preparedImage.download);
+      preparedImage=null;imageBusy=false;imageStatus="idle";
+      imageActions.hidden=true;imageActions.open=false;imageSave.hidden=true;
+      imageSave.removeAttribute("href");imageIntent.removeAttribute("href");
+    }
+    function paintShareImage(data){
+      const canvas=document.createElement("canvas"), c=canvas.getContext("2d");
+      if(!c)throw Error("Canvas unavailable");
+      const rows=[], cards=[];let y=126;
+      const font=(size,weight)=>weight+" "+size+'px system-ui,-apple-system,"Noto Sans CJK JP",sans-serif';
+      const segmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(data.lang,{granularity:"grapheme"}):null;
+      function lines(value,size,weight,color,x=112,limit=685,right=null){
+        if(!value)return;
+        c.font=font(size,weight);
+        const gs=segmenter?[...segmenter.segment(value)].map(a=>a.segment):Array.from(value);
+        let line="";
+        const add=s=>{rows.push({s,x:right===null?x:right-c.measureText(s).width,y,size,weight,color});y+=Math.ceil(size*1.43)};
+        for(const g of gs){if(line&&c.measureText(line+g).width>limit){add(line.trimEnd());line=g.trimStart()}else line+=g}
+        if(line)add(line);
+      }
+      function row(label,value,large=false){
+        const top=y, preferred=large?70:34, labelSize=large?32:30, valueLimit=large?320:210;
+        c.font=font(preferred,850);
+        const valueSize=Math.max(26,Math.min(preferred,Math.floor(preferred*valueLimit/Math.max(1,c.measureText(value).width))));
+        y=top+(large?41:20);
+        lines(label,labelSize,650,"#d5d5d5",112,large?345:425);
+        const labelEnd=y;
+        y=top+(large?14:17);
+        lines(value,valueSize,850,"#fff",570,valueLimit,807);
+        y=Math.max(labelEnd+11,y+10,top+78);
+        cards.push({top,height:y-top,fill:large?"#161616":"#181818"});
+        y+=12;
+      }
+      lines(data.title,55,850,"#f7f7f7");
+      if(data.outcome)lines(data.outcome,30,750,"#8be7df");
+      y+=20;
+      row(data.scoreLabel,data.score,true);
+      for(const [label,value] of data.metrics)row(label,value);
+      if(data.items.length){
+        y+=14;lines(data.itemTitle,32,800,"#fff");y+=8;
+        for(const [label,value] of data.items)row(label,value);
+      }
+      if(data.records.length){
+        const top=y+12;y=top+18;
+        for(const detail of data.records)lines(detail,29,690,"#b1f5de",112,680);
+        y+=14;
+        cards.push({top,height:y-top,fill:"#101c19"});
+      }
+      canvas.width=920;canvas.height=y+51;
+      c.fillStyle="#050505";c.fillRect(0,0,920,canvas.height);
+      const block=(x,yy,w,h,r,fill,stroke)=>{
+        c.beginPath();c.roundRect(x,yy,w,h,r);
+        c.fillStyle=fill;c.fill();
+        if(stroke){c.strokeStyle=stroke;c.lineWidth=2;c.stroke();}
+      };
+      const accent=c.createLinearGradient(112,0,291,0);
+      accent.addColorStop(0,"#68ddef");accent.addColorStop(1,"#a2f0cf");
+      block(112,91,179,8,4,accent);
+      for(const {top,height,fill} of cards)block(91,top,738,height,23,fill,"#373737");
+      c.textBaseline="top";
+      for(const r of rows){c.font=font(r.size,r.weight);c.fillStyle=r.color;c.fillText(r.s,r.x,r.y)}
+      return canvas;
+    }
+    function prepareResultImage(){
+      const opened=imageActions.open;
+      clearResultImage();
+      const id=imageGeneration, labels=imageWords();
+      const val=node=>node?.textContent?.trim()??"";
+      const pairs=selector=>[...screens.score.querySelectorAll(selector)].map(el=>[val(el.querySelector("dt")),val(el.querySelector("dd"))]);
+      const list=pairs(".score-card > .result-list > div");
+      const body=HimaClient.shareText({screen:"score",locale:currentLocale,score:totalScore});
+      const data={title:translator.t("gameTitle"),outcome:resultMessage?val(resultMessageEl):translator.t("scoreTitle"),scoreLabel:list[0][0],score:list[0][1],metrics:list.slice(1),itemTitle:translator.t("itemCountTitle"),items:pairs(".item-result .result-list > div"),records:onlineDisplay.sync==="submitted"&&!scoreSyncDetails.classList.contains("hidden")?[val(syncFirstScore),val(syncBestScore),val(syncBadges)].filter(Boolean):[],text:body.split("\n").filter(line=>line!==PUBLIC_URL).join("\n"),lang:currentLocale};
+      imageActions.querySelector("summary").textContent=labels[5];
+      imageSave.textContent=labels[0];imageIntent.textContent=labels[1];
+      imageIntent.href=HimaClient.shareIntent(body);
+      imageHint.textContent=labels[3];imageActions.hidden=false;imageActions.open=opened;
+      imageStatus="loading";
+      const fail=()=>{if(id===imageGeneration){imageStatus="failed";imageHint.textContent=labels[4]}};
+      const make=()=>{
+        if(id!==imageGeneration)return;
+        try{paintShareImage(data).toBlob(blob=>{
+          if(id!==imageGeneration)return;
+          if(!blob){fail();return;}
+          try{
+            const file=typeof File==="function"?new File([blob],"himatubushi-result.png",{type:"image/png"}):null;
+            preparedImage={file,download:URL.createObjectURL(blob),data,id};
+            imageSave.href=preparedImage.download;imageSave.hidden=false;
+            imageStatus="ready";imageHint.textContent=labels[2];
+          }catch{fail()}
+        },"image/png")}catch{fail()}
+      };
+      if(document.fonts?.status==="loading")document.fonts.ready.then(make,make);else make();
+    }
+    function sendResultImage(){
+      if(view!=="score"||shareScoreButton.disabled||imageBusy)return;
+      const cur=preparedImage;
+      if(!cur){imageActions.open=true;if(imageStatus==="failed")window.open(imageIntent.href,"_blank","noopener,noreferrer");return}
+      const payload={files:[cur.file],text:cur.data.text,url:PUBLIC_URL};
+      let can=false;
+      try{can=!!cur.file&&typeof navigator.share==="function"&&navigator.canShare?.({files:payload.files})===true}catch{}
+      if(!can){imageActions.open=true;imageSave.click();window.open(imageIntent.href,"_blank","noopener,noreferrer");return}
+      imageBusy=true;
+      const done=err=>{if(cur.id!==imageGeneration)return;imageBusy=false;if(err&&err.name!=="AbortError")imageActions.open=true};
+      try{Promise.resolve(navigator.share(payload)).then(()=>done(),done)}catch(err){done(err)}
+    }
+
+    shareScoreButton.addEventListener("click",sendResultImage);
     pauseButton.addEventListener("click",togglePause);
     pauseButton.addEventListener("touchstart",event=>event.stopPropagation(),{passive:true});
 
