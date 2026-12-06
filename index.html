@@ -2040,14 +2040,110 @@ function validateNormalScoreAck8(data, expected) {
     function clearGameCache(){sessionStorage.removeItem("hima-tsu-bushi-current-game");localStorage.removeItem("hima-tsu-bushi-current-game")}
     function clearCountdown(){if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null}countdownOverlay.classList.add("hidden")}
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
+const HIMA_DURABLE_START_HANDOFF=false;
+function makeHimaStartHandoff(win,loadShared){
+ const ownedOrigin='https://chameleonjp-lab.github.io';
+ const ownedPath='/himatubushi/';
+ const slug='nayuta_no_himatsubushi';
+ const prefix='hima-start-handoff:v1:';
+ const valid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+ const local=()=>win.location.origin===ownedOrigin&&(win.location.pathname===ownedPath||win.location.pathname===ownedPath+'index.html');
+ const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
+ let loading, cached, inFlight, retryAt=0, timer=null;
+ const memory=new Map();
+ function readRows(){
+  const rows=new Map(memory);
+  try{
+   for(let i=0;i<win.localStorage.length;i++){
+    const key=win.localStorage.key(i);
+    if(!key||!key.startsWith(prefix))continue;
+    try{
+     const raw=win.localStorage.getItem(key), item=JSON.parse(raw);
+     if(item&&key===prefix+item.id&&valid.test(item.id)&&Number.isSafeInteger(item.startedAt)&&item.startedAt>=0)
+       rows.set(key,{item,raw});
+    }catch{report('start_record_preserved_unreadable');}
+   }
+  }catch{report('start_storage_unavailable');}
+  return rows;
+ }
+ function schedule(delay){
+  if(timer!==null)win.clearTimeout(timer);
+  timer=win.setTimeout(()=>{timer=null;void pump();},delay);
+ }
+ async function client(){
+  if(cached)return cached;
+  if(!loading)loading=loadShared(Math.floor(Date.now()/300000)).then(mod=>{
+   if(mod?.PLAY_START_DURABLE_HANDOFF!==1||typeof mod.recordPlayStart!=='function')return null;
+   cached=mod;return cached;
+  }).finally(()=>{loading=null;});
+  return loading;
+ }
+ function pump(){
+  if(inFlight||!local())return inFlight;
+  const pending=readRows();
+  if(!pending.size)return;
+  if(win.navigator.onLine===false||Date.now()<retryAt){
+   schedule(Math.max(15000,retryAt-Date.now()));return;
+  }
+  inFlight=(async()=>{
+   const mod=await client();
+   // Old one-argument modules are never invoked from the durable path: doing
+   // so could mint a second UUID on the same play after a later retry.
+   if(!mod){retryAt=Date.now()+60000;return;}
+   let deferred=false;
+   for(const [key,{item,raw}] of [...pending].slice(0,30)){
+    if(mod.recordPlayStart(slug,{id:item.id,mode:'default',startedAt:item.startedAt})!==true){
+     deferred=true;continue;
+    }
+    memory.delete(key);
+    try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
+   }
+   retryAt=Date.now()+(deferred?30000:0);
+  })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(()=>{
+   inFlight=null;if(readRows().size)schedule(Math.max(5000,retryAt-Date.now()));
+  });
+  return inFlight;
+ }
+ function record(id,startedAt=Date.now()){
+  if(!local()||!valid.test(id||'')||!Number.isSafeInteger(startedAt)||startedAt<0)return false;
+  const key=prefix+id,item={id,startedAt},raw=JSON.stringify(item);
+  if(readRows().has(key)){void pump();return true;}
+  memory.set(key,{item,raw});
+  let durable=false;
+  try{win.localStorage.setItem(key,raw);durable=win.localStorage.getItem(key)===raw;}catch{}
+  if(!durable)report('start_storage_write_failed');
+  void pump();
+  return durable;
+ }
+ if(local()){
+  win.addEventListener('online',pump);
+  win.addEventListener('pageshow',pump);
+  win.addEventListener('pagehide',pump);
+  void pump(); // Drain already-owned records even after new capture is turned OFF.
+ }
+ return {record,pump};
+}
+const himaHandoff=makeHimaStartHandoff(window,bucket=>
+ import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js?hima-handoff="+bucket));
+let himaCommittedGeneration=-1;
+function recordHimaCommittedStart(generation){
+ if(generation!==playGeneration||himaCommittedGeneration===generation||gameState!=="playing"||view!=="game")return;
+ himaCommittedGeneration=generation;
+ const startedAt=Date.now();
+ if(HIMA_DURABLE_START_HANDOFF){
+  const id=globalThis.crypto?.randomUUID?.();
+  if(id)himaHandoff.record(id,startedAt);
+ }else if(globalThis.location?.origin==="https://chameleonjp-lab.github.io"){
+  void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("nayuta_no_himatsubushi")).catch(() => {});
+ }
+}
     function startNewGame(){
-      if (globalThis.location?.origin === "https://chameleonjp-lab.github.io") void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("nayuta_no_himatsubushi")).catch(() => {});
       playGeneration+=1;clearGameCache();clearCountdown();cancelAnimationFrame(animationId);resetStats();paddle=null;balls=[];blocks=[];items=[];gameState="countdown";pauseOverlay.classList.add("hidden");pauseButton.textContent=translator.t("pause");showScreen("game");resizeCanvas();const w=Math.min(CONFIG.basePaddleWidth,W*.34);paddle={width:w,height:CONFIG.paddleHeight,x:W/2-w/2,y:H-CONFIG.paddleBottom-CONFIG.paddleHeight};balls=[createBall(W/2,paddle.y-14,-.55,-.85)];blocks=createBlocks();updateHud();draw();startCountdown()}
-    function startCountdown(){let count=3;countdownNumber.textContent=translator.format(count);playEffect("countdown");countdownOverlay.classList.remove("hidden");countdownTimer=setInterval(()=>{count-=1;if(count>0){countdownNumber.textContent=translator.format(count);playEffect("countdown");return}clearCountdown();gameState="playing";playEffect("start");startLoop()},1000)}
+    function startCountdown(){const countdownGeneration=playGeneration;let count=3;countdownNumber.textContent=translator.format(count);playEffect("countdown");countdownOverlay.classList.remove("hidden");countdownTimer=setInterval(()=>{if(countdownGeneration!==playGeneration||gameState!=="countdown"||view!=="game")return;count-=1;if(count>0){countdownNumber.textContent=translator.format(count);playEffect("countdown");return}clearCountdown();gameState="playing";playEffect("start");startLoop()},1000)}
     function createBall(x,y,nx,ny){const len=Math.hypot(nx,ny)||1;return{x,y,r:CONFIG.ballRadius,vx:nx/len*CONFIG.baseBallSpeed,vy:ny/len*CONFIG.baseBallSpeed}}
     function createBlocks(){const itemTotal=CONFIG.addBallBlocks+CONFIG.shrinkPaddleBlocks+CONFIG.growPaddleBlocks+CONFIG.speedUpBlocks;const effects=shuffle([...Array(CONFIG.addBallBlocks).fill("addBall"),...Array(CONFIG.shrinkPaddleBlocks).fill("shrinkPaddle"),...Array(CONFIG.growPaddleBlocks).fill("growPaddle"),...Array(CONFIG.speedUpBlocks).fill("speedUpBall"),...Array(CONFIG.blockCount-itemTotal).fill(null)]);const nonItemCount=CONFIG.blockCount-itemTotal;const normalNonItem=Math.max(0,CONFIG.normalHpBlocks-itemTotal);const hps=shuffle([...Array(normalNonItem).fill(1),...Array(CONFIG.hard2Blocks).fill(2),...Array(CONFIG.hard4Blocks).fill(4),...Array(Math.max(0,nonItemCount-normalNonItem-CONFIG.hard2Blocks-CONFIG.hard4Blocks)).fill(1)]);const areaH=Math.min(Math.max(H*.35,150),230);const bw=(W-CONFIG.blockSideGap*2-CONFIG.blockGap*(CONFIG.cols-1))/CONFIG.cols;const bh=Math.max(6,(areaH-CONFIG.blockGap*(CONFIG.rows-1))/CONFIG.rows);let hpIndex=0;return Array.from({length:CONFIG.blockCount},(_,i)=>{const col=i%CONFIG.cols,row=Math.floor(i/CONFIG.cols),effect=effects[i],maxHp=effect?1:hps[hpIndex++];return{x:CONFIG.blockSideGap+col*(bw+CONFIG.blockGap),y:CONFIG.blockTopGap+row*(bh+CONFIG.blockGap),width:bw,height:bh,hp:maxHp,maxHp,effect,pattern:Math.floor(Math.random()*COLORS.length),destroyed:false}})}
     function startLoop(){cancelAnimationFrame(animationId);lastFrameTime=performance.now();animationId=requestAnimationFrame(loop)}
-    function loop(now){const delta=Math.min(1.5,(now-lastFrameTime)/16.67);lastFrameTime=now;if(gameState==="playing")update(delta);draw();if(view==="game")animationId=requestAnimationFrame(loop)}
+    function loop(now){const delta=Math.min(1.5,(now-lastFrameTime)/16.67);lastFrameTime=now;if(gameState==="playing"){if(himaCommittedGeneration!==playGeneration)recordHimaCommittedStart(playGeneration);update(delta);}draw();if(view==="game")animationId=requestAnimationFrame(loop)}
     function update(delta){moveBalls(delta);moveItems(delta);updateVisualEffects(delta);if(ballBoostTimer>0)ballBoostTimer=Math.max(0,ballBoostTimer-delta);if(speedBoostTimer>0)speedBoostTimer=Math.max(0,speedBoostTimer-delta);checkClear();updateHud()}
     function moveBalls(delta){
       const beforeCount=balls.length;
