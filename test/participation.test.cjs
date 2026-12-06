@@ -29,6 +29,7 @@ function fixture(){
     bestRankingRows:[],firstRankingRows:[],activeRankingType:'best',view:'score',gameState:'ended',
     GAME_SLUG:'nayuta_no_himatsubushi',CLIENT_VERSION:'himatsubushi-ranking-v1',
     scoreSyncCard:element(),scoreSyncStatus:element(),scoreSyncDetails:element(),rankingCard:element(),
+    prepareResultImage(){},
     setScoreActionsEnabled:value=>actions.push(value),renderScoreSyncResult(){},renderRanking(){},setRankingError(){},
     normalizeRpcRow:data=>Array.isArray(data)?data[0]:data,
     createSupabaseClient:()=>({rpc:async(name,payload)=>{calls.push({name,payload});return {data:name==='submit_score'?validReceipt():[],error:null};}}),

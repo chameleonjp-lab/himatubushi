@@ -12,6 +12,7 @@ function fixture(data){
   const calls=[],receipts=[];const element=()=>({textContent:'',classList:{add(){},remove(){}}});
   const c={view:'score',playGeneration:0,rankingReadSequence:0,rankingReadPending:false,onlineDisplay:{sync:'idle',rank:'idle'},scoreSubmitted:false,scoreSubmitting:false,scoreSubmitResult:null,totalScore:100,
     playParticipation:Object.freeze({displayName:'Alice',participates:true}),GAME_SLUG:'nayuta_no_himatsubushi',CLIENT_VERSION:'himatsubushi-ranking-v1',bestRankingRows:[],firstRankingRows:[],activeRankingType:'best',
+    prepareResultImage(){},
     setScoreActionsEnabled(){},paintOnlineStatus(){},updateRankingRetryControl(){},renderScoreSyncResult:(score,row)=>receipts.push({score,row}),normalizeRpcRow:data=>Array.isArray(data)?data[0]||{}:data||{},console:{error(){}},
     createSupabaseClient:()=>({rpc:async(name,args)=>{calls.push({name,args});return {data:name==='submit_score'?data:[],error:null};}})};
   for(const id of ['scoreSyncCard','scoreSyncStatus','scoreSyncDetails','rankingCard','rankingStatus','rankingList'])c[id]=element();

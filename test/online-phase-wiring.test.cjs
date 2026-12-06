@@ -10,14 +10,14 @@ assert.ok(ackInline);
 function validReceipt(){return [{accepted:true,result_normalized_name:'Alice',result_display_name:'Alice',result_first_score:100,result_best_score:100,result_play_count:1,is_first_play:true,is_new_best:true}];}
 function declaration(name){let a=html.indexOf('function '+name+'(');assert.ok(a>=0);if(html.slice(a-6,a)==='async ')a-=6;const n=html.slice(a+15).search(/\b(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(/);assert.ok(n>=0);return html.slice(a,a+15+n);}
 function fixture(named=true){
-  const calls=[],paints=[];const element=()=>({textContent:'',classList:{add(){},remove(){}}});
-  const c={onlineDisplay:{sync:'idle',rank:'idle'},rankingReadSequence:0,rankingReadPending:false,updateRankingRetryControl(){},scoreSubmitted:false,scoreSubmitting:false,scoreSubmitResult:null,totalScore:100,playGeneration:0,
+  const calls=[],paints=[],images=[];const element=()=>({textContent:'',classList:{add(){},remove(){}}});
+  const c={onlineDisplay:{sync:'idle',rank:'idle'},view:'score',prepareResultImage:()=>images.push(c.scoreSubmitResult),rankingReadSequence:0,rankingReadPending:false,updateRankingRetryControl(){},scoreSubmitted:false,scoreSubmitting:false,scoreSubmitResult:null,totalScore:100,playGeneration:0,
     playParticipation:Object.freeze({displayName:named?'Alice':'',participates:named}),GAME_SLUG:'nayuta_no_himatsubushi',CLIENT_VERSION:'himatsubushi-ranking-v1',
     bestRankingRows:[],firstRankingRows:[],activeRankingType:'best',setScoreActionsEnabled(){},renderScoreSyncResult(){},renderRanking(){},
     paintOnlineStatus:()=>paints.push({...c.onlineDisplay}),normalizeRpcRow:data=>data,console:{error(){}},
     createSupabaseClient:()=>({rpc:async(name,args)=>{calls.push({name,args});return {data:name==='submit_score'?validReceipt():[],error:null};}})};
   for(const name of ['scoreSyncCard','scoreSyncStatus','scoreSyncDetails','rankingCard','rankingStatus','rankingList'])c[name]=element();
-  vm.createContext(c,{codeGeneration:{strings:false,wasm:false}});new vm.Script(ackInline[1]+'\n'+['resetRankingState','setRankingError','submitScoreAndLoadRankings','loadRankingsOnly'].map(declaration).join('\n')).runInContext(c,{timeout:100});return {c,calls,paints};
+  vm.createContext(c,{codeGeneration:{strings:false,wasm:false}});new vm.Script(ackInline[1]+'\n'+['resetRankingState','setRankingError','submitScoreAndLoadRankings','loadRankingsOnly'].map(declaration).join('\n')).runInContext(c,{timeout:100});return {c,calls,paints,images};
 }
 test('actual named flow stores sending/loading then ready display phases, existing payload unchanged',async()=>{
   const {c,calls,paints}=fixture();await c.submitScoreAndLoadRankings();assert.ok(paints.some(x=>x.sync==='sending'&&x.rank==='loading'));
@@ -37,4 +37,11 @@ for(const stage of ['submit_score','get_best_score_ranking','get_first_try_ranki
   const pending=c.submitScoreAndLoadRankings();for(let i=0;i<8&&!reached;i++)await Promise.resolve();assert.equal(reached,true);
   c.playGeneration++;const marker={sync:'idle',rank:'idle'};c.onlineDisplay=marker;
   if(reject)fail(new Error('old controlled failure'));else release({data:stage==='submit_score'?validReceipt():[],error:null});await pending;assert.equal(c.onlineDisplay,marker);assert.deepEqual(c.onlineDisplay,{sync:'idle',rank:'idle'});
+});
+
+test('only a confirmed current named result refreshes the image receipt',async()=>{
+  const signed=fixture(),guest=fixture(false);
+  await signed.c.submitScoreAndLoadRankings();await guest.c.submitScoreAndLoadRankings();
+  assert.equal(signed.images.length,1);assert.equal(signed.images[0].result_best_score,100);
+  assert.deepEqual(guest.images,[]);
 });
