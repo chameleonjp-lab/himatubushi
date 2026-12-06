@@ -2070,6 +2070,19 @@ function makeHimaStartHandoff(win,loadShared){
   if(timer!==null)win.clearTimeout(timer);
   timer=win.setTimeout(()=>{timer=null;void pump();},delay);
  }
+ function needsSharedResume(){
+  if(cached)return false;
+  try{
+   if(win.localStorage.getItem('chameleonjp-lab:play-start-batch-used:v2')==='1')return true;
+   for(let i=0;i<win.localStorage.length;i++){
+    const key=win.localStorage.key(i);
+    if(key?.startsWith('chameleonjp-lab:play-start:v1:')
+      ||key?.startsWith('chameleonjp-lab:play-start-retained:v2:')
+      ||key?.startsWith('chameleonjp-lab:play-start-batch-ingress:v2:'))return true;
+   }
+  }catch{}
+  return false;
+ }
  async function client(){
   if(cached)return cached;
   if(!loading)loading=loadShared(Math.floor(Date.now()/300000)).then(mod=>{
@@ -2081,7 +2094,7 @@ function makeHimaStartHandoff(win,loadShared){
  function pump(){
   if(inFlight||!local())return inFlight;
   const pending=readRows();
-  if(!pending.size)return;
+  if(!pending.size&&!needsSharedResume())return;
   if(win.navigator.onLine===false||Date.now()<retryAt){
    schedule(Math.max(15000,retryAt-Date.now()));return;
   }
@@ -2100,7 +2113,7 @@ function makeHimaStartHandoff(win,loadShared){
    }
    retryAt=Date.now()+(deferred?30000:0);
   })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(()=>{
-   inFlight=null;if(readRows().size)schedule(Math.max(5000,retryAt-Date.now()));
+   inFlight=null;if(readRows().size||(needsSharedResume()&&win.navigator.onLine!==false))schedule(Math.max(5000,retryAt-Date.now()));
   });
   return inFlight;
  }
