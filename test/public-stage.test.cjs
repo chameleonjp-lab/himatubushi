@@ -13,7 +13,7 @@ const scripts=[...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
 test('the public candidate preserves the reviewed runtime bytes',()=>{
   assert.deepEqual(manifest.runtimeFiles,['index.html','social-card.jpg']);
   assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),manifest.runtimeSHA256);
-  assert.equal(manifest.runtimeSHA256,'6650086faa498af9ef122b2aebd3e49ad5e8eaf311ac0d42c1870fba8763eeb5');
+  assert.equal(manifest.runtimeSHA256,'a1ef6975f662d39005f8e350bba49a1d56c67d27df65a67e65b6dfb8d4827add');
 });
 test('standalone editable sources match the scripts actually included in the page',()=>{
   for(const [id,file] of Object.entries(manifest.inlineSources)){
@@ -95,4 +95,43 @@ test('home and score expose native links to the established experiment leaderboa
   assert.equal(Object.keys(catalog).length,15);
   assert.ok(Object.values(catalog).every(row=>typeof row.ranking==='string'&&row.ranking.trim()));
   assert.match(html,/\.ranking-detail-link:focus-visible\s*\{/);
+});
+
+test('unsent play survives first module failure and keeps its original time and route',async()=>{
+  const source=html.slice(html.indexOf('const HIMA_DURABLE_START_HANDOFF='),
+    html.indexOf('    function startNewGame()'));
+  const storage=new Map(), events=new Map(), sent=[];
+  const start=Date.UTC(2026,11,7,14,59,58);
+  let now=start, unavailable=true;
+  const uuid='12345678-1234-4abc-8def-123456789abc';
+  const key='hima-start-handoff:v1:'+uuid;
+  const win={
+    location:{origin:'https://chameleonjp-lab.github.io',pathname:'/himatubushi/'},
+    localStorage:{get length(){return storage.size},key:i=>[...storage.keys()][i],
+      getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    navigator:{onLine:true},addEventListener:(type,fn)=>events.set(type,fn),
+    setTimeout:()=>1,clearTimeout:()=>{},dispatchEvent:()=>{},CustomEvent:class{},
+    crypto:{randomUUID:()=>uuid}
+  };
+  const fixture=async()=>{
+    if(unavailable)throw new Error('isolated first import failure');
+    const legacy=()=>{throw new Error('durable acknowledgement preferred')};
+    legacy.durable=async (slug,request)=>{sent.push({slug,request});return true;};
+    return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:legacy};
+  };
+  const boot=()=>{
+    const code='const playGeneration=9, gameState="playing", view="game";\n'+
+      source.replaceAll('import(/* @vite-ignore */','fixture(')+
+      '\nreturn {commit:recordHimaCommittedStart,pump:himaHandoff.pump};';
+    return new Function('window','globalThis','Date','fixture',code)(win,win,{now:()=>now},fixture);
+  };
+  const first=boot();first.commit(9);first.commit(9);await first.pump();
+  assert.deepEqual(JSON.parse(storage.get(key)),{id:uuid,startedAt:start,legacyOwned:true});
+  assert.equal(sent.length,0);
+
+  unavailable=false;now+=180000;
+  const reopened=boot();await reopened.pump();
+  assert.deepEqual(sent,[{slug:'nayuta_no_himatsubushi',
+    request:{id:uuid,mode:'default',startedAt:start,legacyOwned:true}}]);
+  assert.equal(storage.has(key),false);
 });
