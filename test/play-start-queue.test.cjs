@@ -39,3 +39,18 @@ test('an acknowledged older copy cannot erase the replacement written by another
  await f.queue.pump();
  assert.equal(JSON.parse(f.rows.get(prefix+id(0))).startedAt,60);
 });
+
+test('cursor wraps, successful retries clear only the originally queued receipts',async t=>{
+ let now=100000, restored=false;
+ t.mock.method(Date,'now',()=>now);
+ const f=fixture(31,r=>restored||r.id===id(30));
+ await f.queue.pump();
+ now+=31000;
+ await f.queue.pump();
+ assert.equal(f.rows.size,30);
+ assert.ok(!f.rows.has(prefix+id(30)));
+ restored=true;
+ now+=31000;
+ await f.queue.pump();
+ assert.equal(f.rows.size,0);
+});
