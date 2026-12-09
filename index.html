@@ -2049,7 +2049,7 @@ function makeHimaStartHandoff(win,loadShared){
  const valid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
  const local=()=>win.location.origin===ownedOrigin&&(win.location.pathname===ownedPath||win.location.pathname===ownedPath+'index.html');
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
- let loading, cached, inFlight, retryAt=0, timer=null;
+ let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map();
  function readRows(){
   const rows=new Map(memory);
@@ -2103,17 +2103,26 @@ function makeHimaStartHandoff(win,loadShared){
    // Old one-argument modules are never invoked from the durable path: doing
    // so could mint a second UUID on the same play after a later retry.
    if(!mod){retryAt=Date.now()+60000;return;}
-   let deferred=false;
-   for(const [key,{item,raw}] of [...pending].slice(0,30)){
+   let deferred=false, threw=false;
+   // Rotate a bounded window; retained records never hide later ones.
+   const keys=[...pending.keys()].sort();
+   const next=keys.findIndex(key=>key>afterKey);
+   for(let offset=0;offset<Math.min(keys.length,30);offset++){
+    const key=keys[((next<0?0:next)+offset)%keys.length];
+    const {item,raw}=pending.get(key);
+    afterKey=key;
     const request={id:item.id,mode:'default',startedAt:item.startedAt};
     if(item.legacyOwned===true)request.legacyOwned=true;
     const durable=mod.recordPlayStart.durable;
-    if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
-     deferred=true;continue;
-    }
+    try{
+     if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
+      deferred=true;continue;
+     }
+    }catch{deferred=true;threw=true;continue;}
     memory.delete(key);
     try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
    }
+   if(threw)report('start_handoff_deferred');
    retryAt=Date.now()+(deferred?30000:0);
   })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(()=>{
    inFlight=null;if(readRows().size||(needsSharedResume()&&win.navigator.onLine!==false))schedule(Math.max(5000,retryAt-Date.now()));
