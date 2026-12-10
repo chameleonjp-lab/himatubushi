@@ -26,6 +26,16 @@ jobs:
         run: |
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
           node --test test/*.test.cjs
+      - name: Check independent play-start handoffs
+        run: node --test test/play-start-queue.test.cjs
+      - name: Exercise recovery in isolated Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d "$RUNNER_TEMP/start-receipt-test.XXXXXX")"
+          npm install --prefix "$tools" --no-audit --no-fund --ignore-scripts --no-package-lock playwright@1.64.1
+          "$tools/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_MODULE="$tools/node_modules/playwright" node test/play-start-queue.browser.cjs
       - name: Build only the approved public runtime files
         id: package
         shell: bash
