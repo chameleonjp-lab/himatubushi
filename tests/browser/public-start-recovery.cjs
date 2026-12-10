@@ -96,6 +96,11 @@ async function main() {
     const first = await open('first');
     await first.click('#startGameButton');
     await first.locator('#countdownOverlay:not(.hidden)').waitFor({ state: 'visible' });
+    await first.reload();
+    await first.locator('#startGameButton').waitFor({ state: 'visible' });
+    assert.deepEqual(await backup(first), [], 'reloading before the actual start keeps the count at zero');
+    await first.click('#startGameButton');
+    await first.locator('#countdownOverlay:not(.hidden)').waitFor({ state: 'visible' });
     assert.deepEqual(await backup(first), [], 'countdown must not count');
     await first.locator('#countdownOverlay').waitFor({ state: 'hidden' });
     const [row] = await until(() => backup(first), rows => rows.length === 1);
