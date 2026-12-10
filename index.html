@@ -2042,6 +2042,128 @@ function validateNormalScoreAck8(data, expected) {
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
 const HIMA_DURABLE_START_HANDOFF=false;
 function makeHimaStartHandoff(win,loadShared){
+function createPlayStartBackup(host) {
+  let factory;
+  try { factory=host.indexedDB; } catch { return undefined; }
+  if(!factory)return undefined;
+  function open(create){
+    return new Promise((resolve,reject)=>{
+      const request=factory.open('chameleonjp-lab:pre-client-start-backup:v1:himatubushi');
+      let missing=false,blocked=false;
+      request.onupgradeneeded=()=>{
+        if(!create){missing=true;request.transaction.abort();return;}
+        request.result.createObjectStore('receipts');
+      };
+      request.onblocked=()=>{blocked=true;reject(Error('start backup blocked'));};
+      request.onerror=()=>missing?resolve(null):reject(request.error);
+      request.onsuccess=()=>{
+        if(blocked){request.result.close();return;}
+        resolve(request.result);
+      };
+    });
+  }
+  async function run(mode,create,apply){
+    const db=await open(create);
+    if(!db)return undefined;
+    try {
+      return await new Promise((resolve,reject)=>{
+        const tx=db.transaction('receipts',mode);
+        let value;
+        tx.onabort=()=>reject(tx.error??Error('start backup aborted'));
+        tx.oncomplete=()=>resolve(value);
+        apply(tx.objectStore('receipts'),v=>{value=v;});
+      });
+    } finally {db.close();}
+  }
+  return {
+    put(id,raw){
+      return run('readwrite',true,store=>{
+        const old=store.get(id);
+        old.onsuccess=()=>{
+          if(old.result===undefined)store.add(raw,id);
+          else if(old.result!==raw)store.transaction.abort();
+        };
+      });
+    },
+    list(){
+      return run('readonly',false,(store,result)=>{
+        const rows=[],req=store.openCursor();
+        req.onsuccess=()=>{
+          const c=req.result;
+          if(!c){result(rows);return;}
+          rows.push([c.key,c.value]);c.continue();
+        };
+      }).then(rows=>rows??[]);
+    },
+    read(id){
+      return run('readonly',false,(store,result)=>{
+        const req=store.get(id);
+        req.onsuccess=()=>result(req.result);
+      });
+    },
+    removeIfEqual(id,raw){
+      return run('readwrite',false,store=>{
+        const old=store.get(id);
+        old.onsuccess=()=>{if(old.result===raw)store.delete(id);};
+      });
+    },
+  };
+}
+
+
+// Read-only discovery for the shared counter. Do not initialize empty databases,
+// mint IDs, or load networking code until there is evidence worth resuming.
+const JOURNAL='chameleonjp-lab-play-start-fallback-v1';
+const OUTBOX='chameleonjp-lab-play-start-batch-v2';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const journalSlug=/^[a-z0-9][a-z0-9_-]{0,79}$/;
+
+function scan(factory,name,store,match) {
+  return new Promise(resolve=>{
+    let request;
+    try { request=factory.open(name); } catch { resolve(false);return; }
+    request.onupgradeneeded=()=>request.transaction.abort();
+    request.onerror=request.onblocked=()=>resolve(false);
+    request.onsuccess=()=>{
+      const db=request.result;
+      if(!db.objectStoreNames.contains(store)){db.close();resolve(false);return;}
+      let tx, cursor, found=false;
+      try {
+        tx=db.transaction(store,'readonly');
+        cursor=tx.objectStore(store).openCursor();
+      } catch { db.close();resolve(false);return; }
+      const finish=ok=>{db.close();resolve(ok);};
+      tx.onabort=tx.onerror=()=>finish(false);
+      tx.oncomplete=()=>finish(found);
+      cursor.onsuccess=()=>{
+        const row=cursor.result;
+        if(!row)return;
+        if(match(row.value)){found=true;return;}
+        row.continue();
+      };
+    };
+  });
+}
+
+async function hasPendingPlayStartJournal(host=globalThis) {
+  let factory;
+  try { factory=host.indexedDB; } catch { return false; }
+  if(!factory)return false;
+  let previouslyUsed=false;
+  const journaled=await scan(factory,JOURNAL,'receipts',row=>{
+    if(row?.id==='batch-used'&&row.used===true){previouslyUsed=true;return false;}
+    return typeof row?.id==='string'&&uuid.test(row.id)&&typeof row.slug==='string'&&journalSlug.test(row.slug)
+      &&typeof row.mode==='string'&&journalSlug.test(row.mode)&&Number.isSafeInteger(row.time)&&row.time>=0
+      &&typeof row.batch==='boolean';
+  });
+  if(journaled)return true;
+  if(!previouslyUsed)return false;
+  return scan(factory,OUTBOX,'buckets',row=>Number.isSafeInteger(row?.total)&&Number.isSafeInteger(row.ack)
+    &&row.total>row.ack&&!row.terminal);
+}
+
+
+
  const ownedOrigin='https://chameleonjp-lab.github.io';
  const ownedPath='/himatubushi/';
  const slug='nayuta_no_himatsubushi';
@@ -2051,6 +2173,24 @@ function makeHimaStartHandoff(win,loadShared){
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map();
+ const backup=local()?createPlayStartBackup(win):undefined;
+ const writing=new Map(), backed=new Map();
+ let restoring, sharedProof=false;
+ function recoverBackup(){
+  restoring??=(async()=>{
+   await Promise.all([...writing.values()]);
+   backed.clear();
+   for(const [id,raw] of await backup.list()){
+    try{
+     const item=JSON.parse(raw);
+     if(item?.id===id&&valid.test(id)&&Number.isSafeInteger(item.startedAt)&&item.startedAt>=0)
+      backed.set(prefix+id,{item,raw});
+    }catch{report('start_record_preserved_unreadable');}
+   }
+   if(!cached&&win.navigator.onLine!==false&&!needsSharedResume()) sharedProof=await hasPendingPlayStartJournal(win);
+  })().catch(()=>report('start_backup_read_failed')).finally(()=>{restoring=undefined;});
+  return restoring;
+ }
  function readRows(){
   const rows=new Map(memory);
   try{
@@ -2064,6 +2204,13 @@ function makeHimaStartHandoff(win,loadShared){
     }catch{report('start_record_preserved_unreadable');}
    }
   }catch{report('start_storage_unavailable');}
+  for(const [key,value] of backed){
+   const prior=rows.get(key);
+   if(prior&&prior.raw!==value.raw){
+    rows.delete(key);
+    report('start_receipt_identity_conflict');
+   }else rows.set(key,{...value,backed:true});
+  }
   return rows;
  }
  function schedule(delay){
@@ -2072,6 +2219,7 @@ function makeHimaStartHandoff(win,loadShared){
  }
  function needsSharedResume(){
   if(cached)return false;
+  if(sharedProof)return true;
   try{
    if(win.localStorage.getItem('chameleonjp-lab:play-start-batch-used:v2')==='1')return true;
    for(let i=0;i<win.localStorage.length;i++){
@@ -2093,6 +2241,11 @@ function makeHimaStartHandoff(win,loadShared){
  }
  function pump(){
   if(inFlight||!local())return inFlight;
+  if(backup)return recoverBackup().then(pumpRecovered);
+  return pumpRecovered();
+ }
+ function pumpRecovered(){
+  if(inFlight||!local())return inFlight;
   const pending=readRows();
   if(!pending.size&&!needsSharedResume())return;
   if(win.navigator.onLine===false||Date.now()<retryAt){
@@ -2109,18 +2262,35 @@ function makeHimaStartHandoff(win,loadShared){
    const next=keys.findIndex(key=>key>afterKey);
    for(let offset=0;offset<Math.min(keys.length,30);offset++){
     const key=keys[((next<0?0:next)+offset)%keys.length];
-    const {item,raw}=pending.get(key);
+    const {item,raw,backed:inBackup}=pending.get(key);
     afterKey=key;
     const request={id:item.id,mode:'default',startedAt:item.startedAt};
     if(item.legacyOwned===true)request.legacyOwned=true;
     const durable=mod.recordPlayStart.durable;
-    try{
-     if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
-      deferred=true;continue;
+    const transfer=async()=>{
+     if(inBackup){
+      const latest=await backup.read(item.id);
+      if(latest!==raw){backed.delete(key);return;}
+      // Do not remove the durable copy if the receiver itself cannot confirm
+      // committing without LocalStorage.
+      if(typeof durable!=='function'){deferred=true;return;}
+     }else{
+      const latest=win.localStorage.getItem(key);
+      if(latest!==null&&latest!==raw){deferred=true;return;}
+      if(latest===null&&!memory.has(key))return;
      }
-    }catch{deferred=true;threw=true;continue;}
-    memory.delete(key);
-    try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
+     if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
+      deferred=true;return;
+     }
+     if(inBackup){await backup.removeIfEqual(item.id,raw);backed.delete(key);}
+     memory.delete(key);
+     try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
+    };
+    try{
+     if(win.navigator.locks?.request)
+      await win.navigator.locks.request(key,{ifAvailable:true},lock=>{if(lock)return transfer();deferred=true;});
+     else await transfer();
+    }catch{deferred=true;threw=true;}
    }
    if(threw)report('start_handoff_deferred');
    retryAt=Date.now()+(deferred?30000:0);
@@ -2136,7 +2306,11 @@ function makeHimaStartHandoff(win,loadShared){
   memory.set(key,{item,raw});
   let durable=false;
   try{win.localStorage.setItem(key,raw);durable=win.localStorage.getItem(key)===raw;}catch{}
-  if(!durable)report('start_storage_write_failed');
+  if(!durable){
+   report('start_storage_write_failed');
+   if(backup&&!writing.has(key))writing.set(key,backup.put(id,raw)
+    .catch(()=>report('start_backup_write_failed')).finally(()=>writing.delete(key)));
+  }
   void pump();
   return durable;
  }
