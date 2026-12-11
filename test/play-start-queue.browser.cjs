@@ -136,6 +136,42 @@ const origin='https://chameleonjp-lab.github.io',url=origin+'/himatubushi/';
   assert.deepEqual(recovery.sent,[{slug:'nayuta_no_himatsubushi',id:id(51),mode:'default',startedAt:first+70000,legacyOwned:true}]);
   assert.equal(recovery.stored,recovery.earlier);
   assert.equal(recovery.local,recovery.later);
+  const partial=await fault.evaluate(async({prefix,id})=>{
+   const native=localStorage;let blocked=true,age=0;const now=Date.now();
+   Date.now=()=>now+age;
+   const view={
+    get length(){return native.length;},
+    key:native.key.bind(native),
+    getItem(key){
+     if(blocked&&key===prefix+id)throw new DOMException('temporary key denial','SecurityError');
+     return native.getItem(key);
+    },
+    removeItem:native.removeItem.bind(native),
+   };
+   const sent=[];
+   const accept=async(slug,row)=>{sent.push({slug,...row});return true;};accept.durable=accept;
+   const host={location,navigator,indexedDB,localStorage:view,CustomEvent,
+    addEventListener:addEventListener.bind(window),dispatchEvent:dispatchEvent.bind(window),
+    setTimeout(){return 1;},clearTimeout(){},
+   };
+   const q=makeHimaStartHandoff(host,async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:accept}));
+   await q.pump();
+   const first=sent.slice();
+   blocked=false;age=31000;await q.pump();
+   const stored=await new Promise((resolve,reject)=>{
+    const open=indexedDB.open('chameleonjp-lab:pre-client-start-backup:v1:hima');
+    open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+     const db=open.result,read=db.transaction('receipts').objectStore('receipts').get(prefix+id);
+     read.onsuccess=()=>{resolve(read.result);db.close();};
+    };
+   });
+   return {first,sent,stored,local:native.getItem(prefix+id)};
+  },{prefix,id:id(50)});
+  assert.deepEqual(partial.first,[],'a readable store with a blocked key may contain a conflicting copy');
+  assert.deepEqual(partial.sent,[]);
+  assert.equal(partial.stored,recovery.earlier);
+  assert.equal(partial.local,recovery.later);
   await d.close();
   await c.close();
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': LocalStorage denial and import failure recover the exact IndexedDB start once across two tabs.');
