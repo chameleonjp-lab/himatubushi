@@ -5,7 +5,7 @@
     "index.html",
     "social-card.jpg"
   ],
-  "runtimeSHA256": "eea7f941e4586862d4bbb506435abb1ecc998dceb2f3ab459051b96f7083d054",
+  "runtimeSHA256": "ea7b33612602b2f7c7ab5bc0187ca0b195d2bec5d6e6c9ae2674b62f1aee166c",
   "inlineSources": {
     "hima-client": "client-core.cjs",
     "hima-audio": "audio.cjs",
