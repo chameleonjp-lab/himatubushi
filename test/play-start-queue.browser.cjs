@@ -10,7 +10,7 @@ const src=html.slice(begin,end);
 const origin='https://chameleonjp-lab.github.io',url=origin+'/himatubushi/';
 (async()=>{
  const engine=process.env.BROWSER_ENGINE==='webkit'?webkit:chromium;
- const browser=await(engine===webkit?webkit.launch():chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']}));
+ const browser=await(engine===webkit?webkit.launch({executablePath:process.env.WEBKIT_PATH}):chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']}));
  try {
   const ctx=await browser.newContext();
   await ctx.route('**/*',route=>route.request().url()===url?route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset=utf-8>'}):route.abort());
@@ -87,6 +87,56 @@ const origin='https://chameleonjp-lab.github.io',url=origin+'/himatubushi/';
    {slug:'nayuta_no_himatsubushi',mode:'default',id:receipt,startedAt:first,legacyOwned:true},
   ]);
   assert.deepEqual(await slow.evaluate(async()=>{track.release();await queue.pump();return track.sent;}),[]);
+  const d=await browser.newContext();
+  await d.route('**/*',route=>route.request().url()===url?route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset=utf-8>'}):route.abort());
+  const fault=await d.newPage();
+  await fault.goto(url);
+  await fault.addScriptTag({content:src});
+  const recovery=await fault.evaluate(async ({prefix,at,id,cleanId})=>{
+   const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('chameleonjp-lab:pre-client-start-backup:v1:hima');
+    request.onupgradeneeded=()=>request.result.createObjectStore('receipts');
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+   });
+   const earlier=JSON.stringify({id,startedAt:at,legacyOwned:true});
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction('receipts','readwrite');
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    tx.objectStore('receipts').put(earlier,prefix+id);
+   });
+   const later=JSON.stringify({id,startedAt:at+60000,legacyOwned:true});
+   const independent=JSON.stringify({id:cleanId,startedAt:at+70000,legacyOwned:true});
+   localStorage.setItem(prefix+id,later);
+   localStorage.setItem(prefix+cleanId,independent);
+   const sent=[], delays=[];let ready=false,age=0;const now=Date.now(); const factory=indexedDB;
+   Date.now=()=>now+age;
+   const host={
+    location,navigator,localStorage,CustomEvent,
+    get indexedDB(){if(!ready)throw new DOMException('temporary IndexedDB property denial','SecurityError');return factory;},
+    addEventListener:addEventListener.bind(window),dispatchEvent:dispatchEvent.bind(window),
+    setTimeout(fn,delay){delays.push(delay);return 1;},clearTimeout(){},
+   };
+   const accept=async (slug,row)=>{sent.push({slug,...row});return true;};accept.durable=accept;
+   const q=makeHimaStartHandoff(host,async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:accept}));
+   await q.pump();
+   const blocked=sent.slice(), firstDelay=delays[0];
+   age=29999;ready=true;await q.pump();
+   const early=sent.slice();
+   age=31000;await q.pump();
+   const stored=await new Promise(resolve=>{
+    const read=db.transaction('receipts').objectStore('receipts').get(prefix+id);
+    read.onsuccess=()=>resolve(read.result);
+   });
+   db.close();
+   return {blocked,early,firstDelay,sent,stored,earlier,later,local:localStorage.getItem(prefix+id)};
+  },{prefix,id:id(50),cleanId:id(51),at:first});
+  assert.deepEqual(recovery.blocked,[],'an unreadable IndexedDB property must not be mistaken for no backup API');
+  assert.ok(recovery.firstDelay>=29000&&recovery.firstDelay<=30000);
+  assert.deepEqual(recovery.early,[],'recovery must honor the local retry delay');
+  assert.deepEqual(recovery.sent,[{slug:'nayuta_no_himatsubushi',id:id(51),mode:'default',startedAt:first+70000,legacyOwned:true}]);
+  assert.equal(recovery.stored,recovery.earlier);
+  assert.equal(recovery.local,recovery.later);
+  await d.close();
   await c.close();
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': LocalStorage denial and import failure recover the exact IndexedDB start once across two tabs.');
  }finally{await browser.close()}
