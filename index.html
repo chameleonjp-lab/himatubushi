@@ -2052,11 +2052,11 @@ function makeHimaStartHandoff(win,loadShared){
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map(), saving=new Map();
  function createPlayStartBackup(host, dbName) {
-   let factory;
-   try { factory=host.indexedDB; } catch { return undefined; }
-   if(!factory)return undefined;
+   if(!('indexedDB' in host))return undefined;
    function open(create){
      return new Promise((resolve,reject)=>{
+       const factory=host.indexedDB;
+       if(!factory){reject(Error('start backup unavailable'));return;}
        const request=factory.open(dbName);
        let missing=false,blocked=false;
        request.onupgradeneeded=()=>{
