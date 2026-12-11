@@ -2181,7 +2181,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
     return {item,raw};
   }catch{}
  }
- function readRows(){
+ function readRows(unreadable){
   const rows=new Map();
   try{
    for(let i=0;i<win.localStorage.length;i++){
@@ -2190,17 +2190,20 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
     try{
      const row=verify(key,win.localStorage.getItem(key));
      if(row)rows.set(key,row);
-    }catch{report('start_record_preserved_unreadable');}
+    }catch{unreadable?.add(key);report('start_record_preserved_unreadable');}
    }
   }catch{report('start_storage_unavailable');}
   return rows;
  }
  async function pendingRows(){
   await Promise.allSettled([...saving.values()]);
-  const rows=readRows(), conflicts=new Set();
+  const unreadable=new Set();
+  const rows=readRows(unreadable), conflicts=new Set();
   const merge=(key,row)=>{
-   if(!row||conflicts.has(key))return;
-   if(rows.has(key)&&rows.get(key).raw!==row.raw){conflicts.add(key);rows.delete(key);return;}
+   if(!row||conflicts.has(key)||unreadable.has(key))return;
+   if(rows.has(key)&&rows.get(key).raw!==row.raw){
+    conflicts.add(key);rows.delete(key);report('start_receipt_identity_conflict');return;
+   }
    rows.set(key,row);
   };
   if(backup){
@@ -2212,7 +2215,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
    catch {report('start_backup_read_failed');return null;}
   }
   for(const [key,row] of memory)merge(key,row);
-  return rows;
+  return {rows, unreadable};
  }
  function schedule(delay){
   if(timer!==null)win.clearTimeout(timer);
@@ -2247,14 +2250,18 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
   if(win.navigator.onLine===false)return;
   if(Date.now()<retryAt){schedule(Math.max(15000,retryAt-Date.now()));return;}
   inFlight=(async()=>{
-   const pending=await pendingRows();
-   if(!pending){retryAt=Date.now()+30000;return;}
-   if(!pending.size&&!needsSharedResume())return;
+   const scan=await pendingRows();
+   if(!scan){retryAt=Date.now()+30000;return;}
+   const {rows:pending,unreadable}=scan;
+   if(!pending.size&&!needsSharedResume()){
+    if(unreadable.size)retryAt=Date.now()+30000;
+    return;
+   }
    const mod=await client();
    // Old one-argument modules are never invoked from the durable path: doing
    // so could mint a second UUID on the same play after a later retry.
    if(!mod){retryAt=Date.now()+60000;return;}
-   let deferred=false, threw=false;
+   let deferred=unreadable.size>0, threw=false;
    // Rotate a bounded window; retained records never hide later ones.
    const keys=[...pending.keys()].sort();
    const next=keys.findIndex(key=>key>afterKey);
@@ -2265,8 +2272,12 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
     const offer=async()=>{
      const stored=backup?await backup.get(item.id):undefined;
      const alternateStored=alternate?await alternate.get(key):undefined;
-     let live;
-     try{live=win.localStorage.getItem(key);}catch{}
+     let live,storage;
+     try{storage=win.localStorage;}catch{}
+     if(storage){
+      try{live=storage.getItem(key);}
+      catch{deferred=true;report('start_record_preserved_unreadable');return;}
+     }
      if((stored!==undefined&&stored!==raw)||(alternateStored!==undefined&&alternateStored!==raw)||(live!=null&&live!==raw))return;
      const volatile=memory.get(key)?.raw===raw;
      if(stored!==raw&&alternateStored!==raw&&live!==raw&&!volatile){
@@ -2297,7 +2308,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
   })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(async()=>{
    const remaining=await pendingRows();
    inFlight=null;
-   if(win.navigator.onLine!==false&&(!remaining||remaining.size||needsSharedResume()))
+   if(win.navigator.onLine!==false&&(!remaining||remaining.rows.size||remaining.unreadable.size||needsSharedResume()))
     schedule(Math.max(5000,retryAt-Date.now()));
   });
   return inFlight;
