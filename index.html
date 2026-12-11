@@ -2051,13 +2051,13 @@ function makeHimaStartHandoff(win,loadShared){
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map(), saving=new Map();
- function createPlayStartBackup(host) {
+ function createPlayStartBackup(host, dbName) {
    let factory;
    try { factory=host.indexedDB; } catch { return undefined; }
    if(!factory)return undefined;
    function open(create){
      return new Promise((resolve,reject)=>{
-       const request=factory.open('chameleonjp-lab:pre-client-start-backup:v1:hima');
+       const request=factory.open(dbName);
        let missing=false,blocked=false;
        request.onupgradeneeded=()=>{
          if(!create){missing=true;request.transaction.abort();return;}
@@ -2118,7 +2118,62 @@ function makeHimaStartHandoff(win,loadShared){
      },
    };
  }
- const backup=createPlayStartBackup(win);
+ // Read-only discovery for the shared counter. Do not initialize empty databases,
+// mint IDs, or load networking code until there is evidence worth resuming.
+const JOURNAL='chameleonjp-lab-play-start-fallback-v1';
+const OUTBOX='chameleonjp-lab-play-start-batch-v2';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const journalSlug=/^[a-z0-9][a-z0-9_-]{0,79}$/;
+
+function scan(factory,name,store,match) {
+  return new Promise(resolve=>{
+    let request;
+    try { request=factory.open(name); } catch { resolve(false);return; }
+    request.onupgradeneeded=()=>request.transaction.abort();
+    request.onerror=request.onblocked=()=>resolve(false);
+    request.onsuccess=()=>{
+      const db=request.result;
+      if(!db.objectStoreNames.contains(store)){db.close();resolve(false);return;}
+      let tx, cursor, found=false;
+      try {
+        tx=db.transaction(store,'readonly');
+        cursor=tx.objectStore(store).openCursor();
+      } catch { db.close();resolve(false);return; }
+      const finish=ok=>{db.close();resolve(ok);};
+      tx.onabort=tx.onerror=()=>finish(false);
+      tx.oncomplete=()=>finish(found);
+      cursor.onsuccess=()=>{
+        const row=cursor.result;
+        if(!row)return;
+        if(match(row.value)){found=true;return;}
+        row.continue();
+      };
+    };
+  });
+}
+
+async function hasPendingPlayStartJournal(host=globalThis) {
+  let factory;
+  try { factory=host.indexedDB; } catch { return false; }
+  if(!factory)return false;
+  let previouslyUsed=false;
+  const journaled=await scan(factory,JOURNAL,'receipts',row=>{
+    if(row?.id==='batch-used'&&row.used===true){previouslyUsed=true;return false;}
+    return typeof row?.id==='string'&&uuid.test(row.id)&&typeof row.slug==='string'&&journalSlug.test(row.slug)
+      &&typeof row.mode==='string'&&journalSlug.test(row.mode)&&Number.isSafeInteger(row.time)&&row.time>=0
+      &&typeof row.batch==='boolean';
+  });
+  if(journaled)return true;
+  if(!previouslyUsed)return false;
+  return scan(factory,OUTBOX,'buckets',row=>Number.isSafeInteger(row?.total)&&Number.isSafeInteger(row.ack)
+    &&row.total>row.ack&&!row.terminal);
+}
+
+
+
+const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start-backup:v1:himatubushi'):undefined;
+ const alternate=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start-backup:v1:hima'):undefined;
+ let sharedProof=false;
  function verify(key,raw){
   try{
    const item=JSON.parse(raw);
@@ -2149,7 +2204,11 @@ function makeHimaStartHandoff(win,loadShared){
    rows.set(key,row);
   };
   if(backup){
-   try {for(const [key,raw] of await backup.list())merge(key,verify(key,raw));}
+   try {
+    for(const [id,raw] of await backup.list())merge(prefix+id,verify(prefix+id,raw));
+    for(const [key,raw] of await alternate?.list()??[])merge(key,verify(key,raw));
+    if(!cached&&win.navigator.onLine!==false&&!needsSharedResume()) sharedProof=await hasPendingPlayStartJournal(win);
+   }
    catch {report('start_backup_read_failed');return null;}
   }
   for(const [key,row] of memory)merge(key,row);
@@ -2161,6 +2220,7 @@ function makeHimaStartHandoff(win,loadShared){
  }
  function needsSharedResume(){
   if(cached)return false;
+  if(sharedProof)return true;
   try{
    if(win.localStorage.getItem('chameleonjp-lab:play-start-batch-used:v2')==='1')return true;
    for(let i=0;i<win.localStorage.length;i++){
@@ -2203,12 +2263,13 @@ function makeHimaStartHandoff(win,loadShared){
     const {item,raw}=pending.get(key);
     afterKey=key;
     const offer=async()=>{
-     const stored=backup?await backup.get(key):undefined;
+     const stored=backup?await backup.get(item.id):undefined;
+     const alternateStored=alternate?await alternate.get(key):undefined;
      let live;
      try{live=win.localStorage.getItem(key);}catch{}
-     if((stored!==undefined&&stored!==raw)||(live!=null&&live!==raw))return;
+     if((stored!==undefined&&stored!==raw)||(alternateStored!==undefined&&alternateStored!==raw)||(live!=null&&live!==raw))return;
      const volatile=memory.get(key)?.raw===raw;
-     if(stored!==raw&&live!==raw&&!volatile){
+     if(stored!==raw&&alternateStored!==raw&&live!==raw&&!volatile){
       // If storage was unreadable, keep the source until a later lifecycle.
       if(live===undefined)deferred=true;
       return;
@@ -2216,10 +2277,12 @@ function makeHimaStartHandoff(win,loadShared){
      const request={id:item.id,mode:'default',startedAt:item.startedAt};
      if(item.legacyOwned===true)request.legacyOwned=true;
      const durable=mod.recordPlayStart.durable;
+     if((stored===raw||alternateStored===raw)&&typeof durable!=='function'){deferred=true;return;}
      if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
       deferred=true;return;
      }
-     if(stored===raw)await backup.removeIfEqual(key,raw);
+     if(stored===raw)await backup.removeIfEqual(item.id,raw);
+     if(alternateStored===raw)await alternate.removeIfEqual(key,raw);
      if(volatile&&memory.get(key)?.raw===raw)memory.delete(key);
      try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
     };
@@ -2250,7 +2313,7 @@ function makeHimaStartHandoff(win,loadShared){
   else{
    report('start_storage_write_failed');
    if(backup&&!saving.has(key)){
-    const write=backup.put(key,raw).then(()=>{
+    const write=backup.put(id,raw).then(()=>{
      if(memory.get(key)?.raw===raw)memory.delete(key);
     }).catch(()=>report('start_backup_write_failed')).finally(()=>saving.delete(key));
     saving.set(key,write);

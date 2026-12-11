@@ -59,6 +59,12 @@ jobs:
         env:
           PUBLIC_RUNTIME: ${{ steps.package.outputs.path }}
         run: node tests/public-start.browser.mjs
+      - name: Verify receipt recovery after offline close in Chromium and WebKit
+        env:
+          PUBLIC_RUNTIME: ${{ steps.package.outputs.path }}
+        run: |
+          node tests/browser/public-start-recovery.cjs
+          BROWSER_ENGINE=webkit node tests/browser/public-start-recovery.cjs
       - name: Upload only the verified Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
