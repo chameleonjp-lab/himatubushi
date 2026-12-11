@@ -118,5 +118,5 @@
   }
   return Object.freeze({languages,resolveLocale,captureParticipation,shareText,shareFallbackLabel,shareIntent,createShareAction,
     title:'暇をつぶそう',tags,publicUrl,
-    rankingUrl:'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi'});
+    rankingUrl:(globalThis.location?.origin === "https://chameleonjp.com" ? 'https://chameleonjp.com/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi' : 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi')});
 });
