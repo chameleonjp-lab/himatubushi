@@ -2050,20 +2050,109 @@ function makeHimaStartHandoff(win,loadShared){
  const local=()=>win.location.origin===ownedOrigin&&(win.location.pathname===ownedPath||win.location.pathname===ownedPath+'index.html');
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
- const memory=new Map();
+ const memory=new Map(), saving=new Map();
+ function createPlayStartBackup(host) {
+   let factory;
+   try { factory=host.indexedDB; } catch { return undefined; }
+   if(!factory)return undefined;
+   function open(create){
+     return new Promise((resolve,reject)=>{
+       const request=factory.open('chameleonjp-lab:pre-client-start-backup:v1:hima');
+       let missing=false,blocked=false;
+       request.onupgradeneeded=()=>{
+         if(!create){missing=true;request.transaction.abort();return;}
+         request.result.createObjectStore('receipts');
+       };
+       request.onblocked=()=>{blocked=true;reject(Error('start backup blocked'));};
+       request.onerror=()=>missing?resolve(null):reject(request.error);
+       request.onsuccess=()=>{
+         if(blocked){request.result.close();return;}
+         resolve(request.result);
+       };
+     });
+   }
+   async function run(mode,create,apply){
+     const db=await open(create);
+     if(!db)return undefined;
+     try {
+       return await new Promise((resolve,reject)=>{
+         const tx=db.transaction('receipts',mode);
+         let value;
+         tx.onabort=()=>reject(tx.error??Error('start backup aborted'));
+         tx.oncomplete=()=>resolve(value);
+         apply(tx.objectStore('receipts'),v=>{value=v;});
+       });
+     } finally {db.close();}
+   }
+   return {
+     put(id,raw){
+       return run('readwrite',true,store=>{
+         const old=store.get(id);
+         old.onsuccess=()=>{
+           if(old.result===undefined)store.add(raw,id);
+           else if(old.result!==raw)store.transaction.abort();
+         };
+       });
+     },
+     list(){
+       return run('readonly',false,(store,result)=>{
+         const rows=[],req=store.openCursor();
+         req.onsuccess=()=>{
+           const c=req.result;
+           if(!c){result(rows);return;}
+           rows.push([c.key,c.value]);c.continue();
+         };
+       }).then(rows=>rows??[]);
+     },
+     get(id){
+       return run('readonly',false,(store,result)=>{
+         const request=store.get(id);
+         request.onsuccess=()=>result(request.result);
+       });
+     },
+     removeIfEqual(id,raw){
+       return run('readwrite',false,store=>{
+         const old=store.get(id);
+         old.onsuccess=()=>{if(old.result===raw)store.delete(id);};
+       });
+     },
+   };
+ }
+ const backup=createPlayStartBackup(win);
+ function verify(key,raw){
+  try{
+   const item=JSON.parse(raw);
+   if(item&&key===prefix+item.id&&valid.test(item.id)&&Number.isSafeInteger(item.startedAt)&&item.startedAt>=0)
+    return {item,raw};
+  }catch{}
+ }
  function readRows(){
-  const rows=new Map(memory);
+  const rows=new Map();
   try{
    for(let i=0;i<win.localStorage.length;i++){
     const key=win.localStorage.key(i);
     if(!key||!key.startsWith(prefix))continue;
     try{
-     const raw=win.localStorage.getItem(key), item=JSON.parse(raw);
-     if(item&&key===prefix+item.id&&valid.test(item.id)&&Number.isSafeInteger(item.startedAt)&&item.startedAt>=0)
-       rows.set(key,{item,raw});
+     const row=verify(key,win.localStorage.getItem(key));
+     if(row)rows.set(key,row);
     }catch{report('start_record_preserved_unreadable');}
    }
   }catch{report('start_storage_unavailable');}
+  return rows;
+ }
+ async function pendingRows(){
+  await Promise.allSettled([...saving.values()]);
+  const rows=readRows(), conflicts=new Set();
+  const merge=(key,row)=>{
+   if(!row||conflicts.has(key))return;
+   if(rows.has(key)&&rows.get(key).raw!==row.raw){conflicts.add(key);rows.delete(key);return;}
+   rows.set(key,row);
+  };
+  if(backup){
+   try {for(const [key,raw] of await backup.list())merge(key,verify(key,raw));}
+   catch {report('start_backup_read_failed');return null;}
+  }
+  for(const [key,row] of memory)merge(key,row);
   return rows;
  }
  function schedule(delay){
@@ -2093,12 +2182,14 @@ function makeHimaStartHandoff(win,loadShared){
  }
  function pump(){
   if(inFlight||!local())return inFlight;
-  const pending=readRows();
-  if(!pending.size&&!needsSharedResume())return;
-  if(win.navigator.onLine===false||Date.now()<retryAt){
-   schedule(Math.max(15000,retryAt-Date.now()));return;
-  }
+  const localRows=readRows();
+  if(!backup&&!memory.size&&!localRows.size&&!needsSharedResume())return;
+  if(win.navigator.onLine===false)return;
+  if(Date.now()<retryAt){schedule(Math.max(15000,retryAt-Date.now()));return;}
   inFlight=(async()=>{
+   const pending=await pendingRows();
+   if(!pending){retryAt=Date.now()+30000;return;}
+   if(!pending.size&&!needsSharedResume())return;
    const mod=await client();
    // Old one-argument modules are never invoked from the durable path: doing
    // so could mint a second UUID on the same play after a later retry.
@@ -2111,32 +2202,60 @@ function makeHimaStartHandoff(win,loadShared){
     const key=keys[((next<0?0:next)+offset)%keys.length];
     const {item,raw}=pending.get(key);
     afterKey=key;
-    const request={id:item.id,mode:'default',startedAt:item.startedAt};
-    if(item.legacyOwned===true)request.legacyOwned=true;
-    const durable=mod.recordPlayStart.durable;
-    try{
-     if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
-      deferred=true;continue;
+    const offer=async()=>{
+     const stored=backup?await backup.get(key):undefined;
+     let live;
+     try{live=win.localStorage.getItem(key);}catch{}
+     if((stored!==undefined&&stored!==raw)||(live!=null&&live!==raw))return;
+     const volatile=memory.get(key)?.raw===raw;
+     if(stored!==raw&&live!==raw&&!volatile){
+      // If storage was unreadable, keep the source until a later lifecycle.
+      if(live===undefined)deferred=true;
+      return;
      }
-    }catch{deferred=true;threw=true;continue;}
-    memory.delete(key);
-    try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
+     const request={id:item.id,mode:'default',startedAt:item.startedAt};
+     if(item.legacyOwned===true)request.legacyOwned=true;
+     const durable=mod.recordPlayStart.durable;
+     if(await (typeof durable==='function' ? durable(slug,request) : mod.recordPlayStart(slug,request))!==true){
+      deferred=true;return;
+     }
+     if(stored===raw)await backup.removeIfEqual(key,raw);
+     if(volatile&&memory.get(key)?.raw===raw)memory.delete(key);
+     try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
+    };
+    try {
+     if(typeof win.navigator?.locks?.request==='function')
+      await win.navigator.locks.request(key,{ifAvailable:true},lock=>lock?offer():undefined);
+     else await offer();
+    }catch{deferred=true;threw=true;}
    }
    if(threw)report('start_handoff_deferred');
    retryAt=Date.now()+(deferred?30000:0);
-  })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(()=>{
-   inFlight=null;if(readRows().size||(needsSharedResume()&&win.navigator.onLine!==false))schedule(Math.max(5000,retryAt-Date.now()));
+  })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(async()=>{
+   const remaining=await pendingRows();
+   inFlight=null;
+   if(win.navigator.onLine!==false&&(!remaining||remaining.size||needsSharedResume()))
+    schedule(Math.max(5000,retryAt-Date.now()));
   });
   return inFlight;
  }
  function record(id,startedAt=Date.now(),legacyOwned=false){
   if(!local()||!valid.test(id||'')||!Number.isSafeInteger(startedAt)||startedAt<0)return false;
   const key=prefix+id,item={id,startedAt,...(legacyOwned ? {legacyOwned:true} : {})},raw=JSON.stringify(item);
-  if(readRows().has(key)){void pump();return true;}
+  if(memory.has(key)||readRows().has(key)){void pump();return true;}
   memory.set(key,{item,raw});
   let durable=false;
   try{win.localStorage.setItem(key,raw);durable=win.localStorage.getItem(key)===raw;}catch{}
-  if(!durable)report('start_storage_write_failed');
+  if(durable)memory.delete(key);
+  else{
+   report('start_storage_write_failed');
+   if(backup&&!saving.has(key)){
+    const write=backup.put(key,raw).then(()=>{
+     if(memory.get(key)?.raw===raw)memory.delete(key);
+    }).catch(()=>report('start_backup_write_failed')).finally(()=>saving.delete(key));
+    saving.set(key,write);
+   }
+  }
   void pump();
   return durable;
  }
