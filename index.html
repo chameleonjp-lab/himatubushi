@@ -419,7 +419,7 @@ function validateNormalScoreAck8(data, expected) {
   }
   return Object.freeze({languages,resolveLocale,captureParticipation,shareText,shareFallbackLabel,shareIntent,createShareAction,
     title:'暇をつぶそう',tags,publicUrl,
-    rankingUrl:'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi'});
+    rankingUrl:(globalThis.location?.origin === "https://chameleonjp.com" ? 'https://chameleonjp.com/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi' : 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=nayuta_no_himatsubushi')});
 });
 
 </script>
@@ -2042,12 +2042,12 @@ function validateNormalScoreAck8(data, expected) {
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
 const HIMA_DURABLE_START_HANDOFF=false;
 function makeHimaStartHandoff(win,loadShared){
- const ownedOrigin='https://chameleonjp-lab.github.io';
+ const ownedOrigins=['https://chameleonjp-lab.github.io','https://chameleonjp.com'];
  const ownedPath='/himatubushi/';
  const slug='nayuta_no_himatsubushi';
  const prefix='hima-start-handoff:v1:';
  const valid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
- const local=()=>win.location.origin===ownedOrigin&&(win.location.pathname===ownedPath||win.location.pathname===ownedPath+'index.html');
+ const local=()=>ownedOrigins.includes(win.location.origin)&&(win.location.pathname===ownedPath||win.location.pathname===ownedPath+'index.html');
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map(), saving=new Map();
@@ -2342,7 +2342,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
  return {record,pump};
 }
 const himaHandoff=makeHimaStartHandoff(window,bucket=>
- import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js?hima-handoff="+bucket));
+ import(/* @vite-ignore */ (globalThis.location?.origin === "https://chameleonjp.com" ? "https://chameleonjp.com/chameleonjp_lab/play-start.js?hima-handoff=" : "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js?hima-handoff=")+bucket));
 let himaCommittedGeneration=-1;
 function recordHimaCommittedStart(generation){
  if(generation!==playGeneration||himaCommittedGeneration===generation||gameState!=="playing"||view!=="game")return;
@@ -2803,5 +2803,12 @@ function recordHimaCommittedStart(generation){
     updateBestScoreView();
     showScreen("home");
   </script>
+<script>
+if (globalThis.location?.origin === "https://chameleonjp.com") {
+  for (const link of document.querySelectorAll('a[href^="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html"]')) {
+    link.href = location.origin + link.pathname + link.search + link.hash;
+  }
+}
+</script>
 </body>
 </html>
