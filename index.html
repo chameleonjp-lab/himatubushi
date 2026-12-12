@@ -2051,6 +2051,7 @@ function makeHimaStartHandoff(win,loadShared){
  const report=code=>{try{win.dispatchEvent(new win.CustomEvent('hima-start-warning',{detail:{code}}));}catch{}};
  let loading, cached, inFlight, retryAt=0, timer=null, afterKey='';
  const memory=new Map(), saving=new Map();
+ let storageTimer=null,storageDelay=1000;
  function createPlayStartBackup(host, dbName) {
    if(!('indexedDB' in host))return undefined;
    function open(create){
@@ -2214,7 +2215,9 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
    }
    catch {report('start_backup_read_failed');return null;}
   }
-  for(const [key,row] of memory)merge(key,row);
+  for(const [key,row] of memory) {
+   if(row.conflict)rows.delete(key);else merge(key,row);
+  }
   return {rows, unreadable};
  }
  function schedule(delay){
@@ -2243,8 +2246,39 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
   }).finally(()=>{loading=null;});
   return loading;
  }
+ function armStorage(){
+  if(![...memory.values()].some(row=>!row.conflict)){
+   if(storageTimer!==null)win.clearTimeout(storageTimer);
+   storageTimer=null;storageDelay=1000;return;
+  }
+  if(storageTimer!==null)return;
+  storageTimer=win.setTimeout(()=>{
+   storageTimer=null;storageDelay=Math.min(60000,storageDelay*2);
+   void pump();
+  },storageDelay);
+ }
+ function recoverLocal(useBackup=true){
+  for(const [key,row] of memory){
+   if(row.conflict)continue;
+   try{
+    const prior=win.localStorage.getItem(key);
+    if(prior!==null&&prior!==row.raw){row.conflict=true;report('start_receipt_identity_conflict');continue;}
+    if(prior===null)win.localStorage.setItem(key,row.raw);
+    if(win.localStorage.getItem(key)===row.raw){memory.delete(key);continue;}
+   }catch{}
+   if(useBackup&&backup&&!saving.has(key)){
+    const write=backup.put(row.item.id,row.raw).then(()=>{
+     if(memory.get(key)===row&&!row.conflict)memory.delete(key);
+    }).catch(()=>report('start_backup_write_failed')).finally(()=>{saving.delete(key);armStorage();});
+    saving.set(key,write);
+   }
+  }
+  armStorage();
+ }
  function pump(){
-  if(inFlight||!local())return inFlight;
+  if(!local())return inFlight;
+  recoverLocal();
+  if(inFlight)return inFlight;
   const localRows=readRows();
   if(!backup&&!memory.size&&!localRows.size&&!needsSharedResume())return;
   if(win.navigator.onLine===false)return;
@@ -2295,6 +2329,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
      if(stored===raw)await backup.removeIfEqual(item.id,raw);
      if(alternateStored===raw)await alternate.removeIfEqual(key,raw);
      if(volatile&&memory.get(key)?.raw===raw)memory.delete(key);
+     armStorage();
      try{if(win.localStorage.getItem(key)===raw)win.localStorage.removeItem(key);}catch{report('start_storage_unavailable');}
     };
     try {
@@ -2308,6 +2343,7 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
   })().catch(()=>{retryAt=Date.now()+30000;report('start_handoff_deferred');}).finally(async()=>{
    const remaining=await pendingRows();
    inFlight=null;
+   armStorage();
    if(win.navigator.onLine!==false&&(!remaining||remaining.rows.size||remaining.unreadable.size||needsSharedResume()))
     schedule(Math.max(5000,retryAt-Date.now()));
   });
@@ -2318,25 +2354,16 @@ const backup=local()?createPlayStartBackup(win,'chameleonjp-lab:pre-client-start
   const key=prefix+id,item={id,startedAt,...(legacyOwned ? {legacyOwned:true} : {})},raw=JSON.stringify(item);
   if(memory.has(key)||readRows().has(key)){void pump();return true;}
   memory.set(key,{item,raw});
-  let durable=false;
-  try{win.localStorage.setItem(key,raw);durable=win.localStorage.getItem(key)===raw;}catch{}
-  if(durable)memory.delete(key);
-  else{
-   report('start_storage_write_failed');
-   if(backup&&!saving.has(key)){
-    const write=backup.put(id,raw).then(()=>{
-     if(memory.get(key)?.raw===raw)memory.delete(key);
-    }).catch(()=>report('start_backup_write_failed')).finally(()=>saving.delete(key));
-    saving.set(key,write);
-   }
-  }
+  recoverLocal();
+  const durable=!memory.has(key);
+  if(!durable)report('start_storage_write_failed');
   void pump();
   return durable;
  }
  if(local()){
   win.addEventListener('online',pump);
   win.addEventListener('pageshow',pump);
-  win.addEventListener('pagehide',pump);
+  win.addEventListener('pagehide',()=>{recoverLocal(false);void pump();});
   void pump(); // Drain already-owned records even after new capture is turned OFF.
  }
  return {record,pump};
