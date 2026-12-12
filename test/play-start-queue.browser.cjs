@@ -173,6 +173,23 @@ const origin='https://chameleonjp-lab.github.io',url=origin+'/himatubushi/';
   assert.equal(partial.stored,recovery.earlier);
   assert.equal(partial.local,recovery.later);
   await d.close();
+  const repaired=await c.newPage();await repaired.goto(url);await repaired.addScriptTag({content:src});
+  const result=await repaired.evaluate(({key,id,time})=>{
+   const wake=new Map();let available=false,n=0,imports=0;
+   const host={location,navigator:{onLine:false},indexedDB:{open(){return {};}},
+    get localStorage(){if(!available)throw Error('temporarily denied');return window.localStorage;},
+    addEventListener(){},setTimeout(fn){wake.set(++n,fn);return n;},clearTimeout(i){wake.delete(i);}};
+   const q=makeHimaStartHandoff(host,async()=>{imports++;throw Error('offline');});
+   q.record(id,time,true);const before=localStorage.getItem(key);
+   if(wake.size!==1)throw Error('independent storage retry not armed');
+   available=true;for(const [i,fn] of [...wake]){wake.delete(i);fn();}
+   return {before,saved:JSON.parse(localStorage.getItem(key)),imports,pending:wake.size};
+  },{key:prefix+id(52),id:id(52),time:first+981});
+  assert.deepEqual(result,{before:null,saved:{id:id(52),startedAt:first+981,legacyOwned:true},imports:0,pending:0});
+  await repaired.close();
+  const reopened=await c.newPage();await reopened.goto(url);
+  assert.deepEqual(await reopened.evaluate(key=>JSON.parse(localStorage.getItem(key)),prefix+id(52)),result.saved);
+  await reopened.close();
   await c.close();
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': LocalStorage denial and import failure recover the exact IndexedDB start once across two tabs.');
  }finally{await browser.close()}

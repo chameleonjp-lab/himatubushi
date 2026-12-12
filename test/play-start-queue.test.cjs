@@ -54,3 +54,24 @@ test('cursor wraps, successful retries clear only the originally queued receipts
  await f.queue.pump();
  assert.equal(f.rows.size,0);
 });
+
+for(const scenario of ['timer','pagehide','backup pending','same ID conflict'])test('offline starts preserve the original date via '+scenario,()=>{
+ const events=new Map(), timers=new Map(), rows=new Map();
+ let available=false, serial=0, loads=0;
+ const startedAt=Date.parse("2026-12-09T14:59:59.981Z"), receipt=id(42);
+ const win={navigator:{onLine:false},location:{origin:'https://chameleonjp-lab.github.io',pathname:'/himatubushi/'},
+  ...(scenario==='backup pending'?{indexedDB:{open:()=>({})}}:{}),
+  get localStorage(){if(!available)throw Error('denied');return {get length(){return rows.size;},key:i=>[...rows.keys()][i],getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};},
+  addEventListener:(key,fn)=>events.set(key,fn),dispatchEvent(){},CustomEvent:class{},
+  setTimeout(fn){timers.set(++serial,fn);return serial;},clearTimeout:n=>timers.delete(n)};
+ const q=make(win,async()=>{loads++;throw Error('offline loader');});
+ assert.equal(q.record(receipt,startedAt,true),false);assert.equal(rows.size,0);
+ available=true;
+ const expected=startedAt+(scenario==='same ID conflict'?2000:0);
+ if(scenario==='same ID conflict')rows.set(prefix+receipt,JSON.stringify({id:receipt,startedAt:expected,legacyOwned:true}));
+ if(scenario==='pagehide')events.get('pagehide')();
+ else for(const [n,fn] of [...timers]){timers.delete(n);fn();}
+ assert.equal(rows.size,1);
+ assert.deepEqual(JSON.parse(rows.get(prefix+receipt)),{id:receipt,startedAt:expected,legacyOwned:true});
+ assert.equal(timers.size,0);assert.equal(loads,0);
+});
