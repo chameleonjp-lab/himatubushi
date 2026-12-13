@@ -2037,7 +2037,12 @@ function validateNormalScoreAck8(data, expected) {
       });
     }
     function showScreen(name){if(name!=="score")clearResultImage();view=name;setViewportSize();for(const [key,el] of Object.entries(screens))el.classList.toggle("hidden",key!==name);if(name==="home")updateBestScoreView();if(name==="game"){resizeCanvas();draw()}if(name==="score")prepareResultImage()}
-    function clearGameCache(){sessionStorage.removeItem("hima-tsu-bushi-current-game");localStorage.removeItem("hima-tsu-bushi-current-game")}
+    function clearGameCache(){
+      // This retired cache is optional. A blocked storage area must not prevent
+      // starting a round, clearing the other area, or returning to the title.
+      try{sessionStorage.removeItem("hima-tsu-bushi-current-game")}catch{}
+      try{localStorage.removeItem("hima-tsu-bushi-current-game")}catch{}
+    }
     function clearCountdown(){if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null}countdownOverlay.classList.add("hidden")}
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
 const HIMA_DURABLE_START_HANDOFF=false;
