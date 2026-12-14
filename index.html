@@ -2037,7 +2037,12 @@ function validateNormalScoreAck8(data, expected) {
       });
     }
     function showScreen(name){if(name!=="score")clearResultImage();view=name;setViewportSize();for(const [key,el] of Object.entries(screens))el.classList.toggle("hidden",key!==name);if(name==="home")updateBestScoreView();if(name==="game"){resizeCanvas();draw()}if(name==="score")prepareResultImage()}
-    function clearGameCache(){sessionStorage.removeItem("hima-tsu-bushi-current-game");localStorage.removeItem("hima-tsu-bushi-current-game")}
+    function clearGameCache(){
+      // This retired cache is optional. A blocked storage area must not prevent
+      // starting a round, clearing the other area, or returning to the title.
+      try{sessionStorage.removeItem("hima-tsu-bushi-current-game")}catch{}
+      try{localStorage.removeItem("hima-tsu-bushi-current-game")}catch{}
+    }
     function clearCountdown(){if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null}countdownOverlay.classList.add("hidden")}
     function resetStats(){plusScore=0;minusScore=0;totalScore=0;wallHits=0;paddleCatches=0;resultMessage="";ballBoostTimer=0;speedBoostTimer=0;effectParticles=[];items=[];itemCounts={addBall:0,shrinkPaddle:0,growPaddle:0,speedUpBall:0};resetRankingState()}
 const HIMA_DURABLE_START_HANDOFF=false;
@@ -2383,9 +2388,31 @@ function recordHimaCommittedStart(generation){
       playGeneration+=1;clearGameCache();clearCountdown();cancelAnimationFrame(animationId);resetStats();paddle=null;balls=[];blocks=[];items=[];gameState="countdown";pauseOverlay.classList.add("hidden");pauseButton.textContent=translator.t("pause");showScreen("game");resizeCanvas();const w=Math.min(CONFIG.basePaddleWidth,W*.34);paddle={width:w,height:CONFIG.paddleHeight,x:W/2-w/2,y:H-CONFIG.paddleBottom-CONFIG.paddleHeight};balls=[createBall(W/2,paddle.y-14,-.55,-.85)];blocks=createBlocks();updateHud();draw();startCountdown()}
     function startCountdown(){const countdownGeneration=playGeneration;let count=3;countdownNumber.textContent=translator.format(count);playEffect("countdown");countdownOverlay.classList.remove("hidden");countdownTimer=setInterval(()=>{if(countdownGeneration!==playGeneration||gameState!=="countdown"||view!=="game")return;count-=1;if(count>0){countdownNumber.textContent=translator.format(count);playEffect("countdown");return}clearCountdown();gameState="playing";playEffect("start");startLoop()},1000)}
     function createBall(x,y,nx,ny){const len=Math.hypot(nx,ny)||1;return{x,y,r:CONFIG.ballRadius,vx:nx/len*CONFIG.baseBallSpeed,vy:ny/len*CONFIG.baseBallSpeed}}
-    function createBlocks(){const itemTotal=CONFIG.addBallBlocks+CONFIG.shrinkPaddleBlocks+CONFIG.growPaddleBlocks+CONFIG.speedUpBlocks;const effects=shuffle([...Array(CONFIG.addBallBlocks).fill("addBall"),...Array(CONFIG.shrinkPaddleBlocks).fill("shrinkPaddle"),...Array(CONFIG.growPaddleBlocks).fill("growPaddle"),...Array(CONFIG.speedUpBlocks).fill("speedUpBall"),...Array(CONFIG.blockCount-itemTotal).fill(null)]);const nonItemCount=CONFIG.blockCount-itemTotal;const normalNonItem=Math.max(0,CONFIG.normalHpBlocks-itemTotal);const hps=shuffle([...Array(normalNonItem).fill(1),...Array(CONFIG.hard2Blocks).fill(2),...Array(CONFIG.hard4Blocks).fill(4),...Array(Math.max(0,nonItemCount-normalNonItem-CONFIG.hard2Blocks-CONFIG.hard4Blocks)).fill(1)]);const areaH=Math.min(Math.max(H*.35,150),230);const bw=(W-CONFIG.blockSideGap*2-CONFIG.blockGap*(CONFIG.cols-1))/CONFIG.cols;const bh=Math.max(6,(areaH-CONFIG.blockGap*(CONFIG.rows-1))/CONFIG.rows);let hpIndex=0;return Array.from({length:CONFIG.blockCount},(_,i)=>{const col=i%CONFIG.cols,row=Math.floor(i/CONFIG.cols),effect=effects[i],maxHp=effect?1:hps[hpIndex++];return{x:CONFIG.blockSideGap+col*(bw+CONFIG.blockGap),y:CONFIG.blockTopGap+row*(bh+CONFIG.blockGap),width:bw,height:bh,hp:maxHp,maxHp,effect,pattern:Math.floor(Math.random()*COLORS.length),destroyed:false}})}
+    function createBlocks(){const itemTotal=CONFIG.addBallBlocks+CONFIG.shrinkPaddleBlocks+CONFIG.growPaddleBlocks+CONFIG.speedUpBlocks;const effects=shuffle([...Array(CONFIG.addBallBlocks).fill("addBall"),...Array(CONFIG.shrinkPaddleBlocks).fill("shrinkPaddle"),...Array(CONFIG.growPaddleBlocks).fill("growPaddle"),...Array(CONFIG.speedUpBlocks).fill("speedUpBall"),...Array(CONFIG.blockCount-itemTotal).fill(null)]);const nonItemCount=CONFIG.blockCount-itemTotal;const normalNonItem=Math.max(0,CONFIG.normalHpBlocks-itemTotal);const hps=shuffle([...Array(normalNonItem).fill(1),...Array(CONFIG.hard2Blocks).fill(2),...Array(CONFIG.hard4Blocks).fill(4),...Array(Math.max(0,nonItemCount-normalNonItem-CONFIG.hard2Blocks-CONFIG.hard4Blocks)).fill(1)]);let hpIndex=0;
+      const field=Array.from({length:CONFIG.blockCount},(_,i)=>{
+        const effect=effects[i],maxHp=effect?1:hps[hpIndex++];
+        return {hp:maxHp,maxHp,effect,pattern:Math.floor(Math.random()*COLORS.length),destroyed:false};
+      });
+      layoutBlocks(field);
+      return field;
+    }
+    function layoutBlocks(field){
+      const areaH=Math.min(Math.max(H*.35,150),230);
+      const bw=(W-CONFIG.blockSideGap*2-CONFIG.blockGap*(CONFIG.cols-1))/CONFIG.cols;
+      const bh=Math.max(6,(areaH-CONFIG.blockGap*(CONFIG.rows-1))/CONFIG.rows);
+      field.forEach((block,i)=>{
+        block.x=CONFIG.blockSideGap+(i%CONFIG.cols)*(bw+CONFIG.blockGap);
+        block.y=CONFIG.blockTopGap+Math.floor(i/CONFIG.cols)*(bh+CONFIG.blockGap);
+        block.width=bw;
+        block.height=bh;
+      });
+    }
     function startLoop(){cancelAnimationFrame(animationId);lastFrameTime=performance.now();animationId=requestAnimationFrame(loop)}
-    function loop(now){const delta=Math.min(1.5,(now-lastFrameTime)/16.67);lastFrameTime=now;if(gameState==="playing"){if(himaCommittedGeneration!==playGeneration)recordHimaCommittedStart(playGeneration);update(delta);}draw();if(view==="game")animationId=requestAnimationFrame(loop)}
+    function loop(now){const delta=Math.min(1.5,(now-lastFrameTime)/16.67);lastFrameTime=now;if(gameState==="playing"){if(himaCommittedGeneration!==playGeneration){
+        // The viewport may already have changed before the resize event arrives.
+        if(resizeCanvas(true))draw();
+        recordHimaCommittedStart(playGeneration);
+      }update(delta);}draw();if(view==="game")animationId=requestAnimationFrame(loop)}
     function update(delta){moveBalls(delta);moveItems(delta);updateVisualEffects(delta);if(ballBoostTimer>0)ballBoostTimer=Math.max(0,ballBoostTimer-delta);if(speedBoostTimer>0)speedBoostTimer=Math.max(0,speedBoostTimer-delta);checkClear();updateHud()}
     function moveBalls(delta){
       const beforeCount=balls.length;
@@ -2600,7 +2627,29 @@ function recordHimaCommittedStart(generation){
       return dx*dx+dy*dy<=radius*radius
     }
     function movePaddleToClientX(clientX){if(!paddle)return;const rect=canvas.getBoundingClientRect();const x=clientX-rect.left;paddle.x=clamp(x-paddle.width/2,0,W-paddle.width)}
-    function resizeCanvas(){setViewportSize();const rect=playArea.getBoundingClientRect();dpr=Math.max(1,Math.min(window.devicePixelRatio||1,2));W=Math.max(300,rect.width||window.innerWidth||320);H=Math.max(360,rect.height||Math.floor(((window.visualViewport&&window.visualViewport.height)||window.innerHeight||667)*.82));canvas.width=Math.floor(W*dpr);canvas.height=Math.floor(H*dpr);canvas.style.width=`${W}px`;canvas.style.height=`${H}px`;ctx.setTransform(dpr,0,0,dpr,0,0);if(paddle){paddle.y=H-CONFIG.paddleBottom-CONFIG.paddleHeight;paddle.x=clamp(paddle.x,0,W-paddle.width)}}
+    function resizeCanvas(firstStep=false){
+      setViewportSize();
+      const rect=playArea.getBoundingClientRect();
+      const oldW=W,oldH=H,oldDpr=dpr;
+      dpr=Math.max(1,Math.min(window.devicePixelRatio||1,2));
+      W=Math.max(300,rect.width||window.innerWidth||320);
+      H=Math.max(360,rect.height||Math.floor(((window.visualViewport&&window.visualViewport.height)||window.innerHeight||667)*.82));
+      if(firstStep&&oldW===W&&oldH===H&&oldDpr===dpr)return;
+      canvas.width=Math.floor(W*dpr);canvas.height=Math.floor(H*dpr);
+      canvas.style.width=W+"px";canvas.style.height=H+"px";
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+      if(!paddle)return;
+      paddle.y=H-CONFIG.paddleBottom-CONFIG.paddleHeight;
+      // Only the unlaunched round can be laid out anew. Preserve input and the random deal.
+      if(himaCommittedGeneration!==playGeneration&&balls.length===1&&(oldW!==W||oldH!==H)){
+        paddle.x=(paddle.x+paddle.width/2)*W/oldW-paddle.width/2;
+        balls[0].x=W/2;
+        balls[0].y=paddle.y-14;
+        layoutBlocks(blocks);
+      }
+      paddle.x=clamp(paddle.x,0,W-paddle.width);
+      return true;
+    }
     function clamp(value,min,max){return Math.max(min,Math.min(max,value))}
     function shuffle(array){const copied=[...array];for(let i=copied.length-1;i>0;i-=1){const j=Math.floor(Math.random()*(i+1));[copied[i],copied[j]]=[copied[j],copied[i]]}return copied}
     function preventBrowserGesture(event){if(view==="game")event.preventDefault()}
